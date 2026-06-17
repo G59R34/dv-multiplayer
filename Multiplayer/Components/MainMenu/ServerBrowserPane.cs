@@ -12,8 +12,10 @@ using Multiplayer.Components.Networking;
 using Multiplayer.Components.UI.Controls;
 using Multiplayer.Components.Util;
 using Multiplayer.Networking.Data;
+using Multiplayer.Networking.Managers.Client;
 using Multiplayer.Patches.MainMenu;
 using Multiplayer.Utils;
+using Newtonsoft.Json.Linq;
 using Steamworks;
 using Steamworks.Data;
 using System;
@@ -25,6 +27,7 @@ using System.Text;
 using System.Threading.Tasks;
 using TMPro;
 using UnityEngine;
+using UnityEngine.Networking;
 using UnityEngine.UI;
 using Color = UnityEngine.Color;
 
@@ -52,6 +55,7 @@ public class ServerBrowserPane : MonoBehaviour
     private const int MAX_PORT_LEN = 5;
     private const int MIN_PORT = 1024;
     private const int MAX_PORT = 49151;
+    private const int DEFAULT_PORT = 7777;
 
     // Gridview variables
     private ServerBrowserGridView serverGridView;
@@ -63,6 +67,7 @@ public class ServerBrowserPane : MonoBehaviour
 
     // Button variables
     private ButtonDV buttonJoin;
+    private ButtonDV buttonTestJoin;
     private ButtonDV buttonRefresh;
     private ButtonDV buttonDirectIP;
 
@@ -80,7 +85,10 @@ public class ServerBrowserPane : MonoBehaviour
     private float timePassed = 0f; //time since last refresh
     private const int AUTO_REFRESH_TIME = 30; //how often to refresh in auto
     private const int REFRESH_MIN_TIME = 10; //Stop refresh spam
+    private const float HTTP_LOBBY_TIMEOUT_SECONDS = 20f;
+    private const float STEAM_LOBBY_TIMEOUT_SECONDS = 10f;
     private bool remoteRefreshComplete;
+    private int pendingRefreshOperations;
 
     // Connection parameters
     private string address;
@@ -98,6 +106,11 @@ public class ServerBrowserPane : MonoBehaviour
     private Lobby[] lobbies;
 
     private bool incompatibleMods = true;
+    private bool selectedServerModsOk = true;
+    private bool testJoinAttempt;
+    private ServerBrowserPingClient pingClient;
+    private bool triedLocalIpv4Fallback;
+    private bool triedIpv6Fallback;
 
     #region setup
 
@@ -118,23 +131,40 @@ public class ServerBrowserPane : MonoBehaviour
         //ensure no incompatible mods are loaded
         incompatibleMods = ModCompatibilityManager.Instance.CheckModCompatibility();
 
+        if (pingClient == null)
+        {
+            pingClient = new ServerBrowserPingClient();
+            pingClient.OnPingResult += OnDirectPingResult;
+        }
+
         this.SetupListeners(true);
 
-        buttonDirectIP.ToggleInteractable(true);
-        buttonRefresh.ToggleInteractable(true);
-
+        ApplyLimitedModeRestrictions();
         RefreshAction();
     }
 
-    // Disable listeners
+    private void ApplyLimitedModeRestrictions()
+    {
+        buttonDirectIP.ToggleInteractable(true);
+        buttonRefresh.ToggleInteractable(true);
+    }
+
     public void OnDisable()
     {
         this.SetupListeners(false);
+
+        if (pingClient != null)
+        {
+            pingClient.OnPingResult -= OnDirectPingResult;
+            pingClient.Dispose();
+            pingClient = null;
+        }
     }
 
     public void Update()
     {
-        SteamClient.RunCallbacks();
+        if (SteamworksUtils.HasFullMultiplayerAccess())
+            SteamClient.RunCallbacks();
 
         //Handle server refresh interval
         timePassed += Time.deltaTime;
@@ -154,9 +184,11 @@ public class ServerBrowserPane : MonoBehaviour
         {
             RefreshGridView();
             OnSelectedIndexChanged(serverGridView); //Revalidate any selected servers
+            Multiplayer.Log($"Server browser refresh complete — {serverGridView.Items.Count} servers shown ({remoteServers.Count} fetched).");
             remoteRefreshComplete = false;
             serverRefreshing = false;
             timePassed = 0;
+            ApplyLimitedModeRestrictions();
         }
 
         //Handle pinging servers
@@ -167,6 +199,9 @@ public class ServerBrowserPane : MonoBehaviour
             UpdatePings();
             pingTimer = 0f;
         }
+
+        pingClient?.PollEvents();
+        pingClient?.CheckTimeouts();
 
         if (lobbyToJoin != null && connectionState == ConnectionState.NotConnected)
         {
@@ -188,11 +223,11 @@ public class ServerBrowserPane : MonoBehaviour
 
     public void Start()
     {
-        if (DVSteamworks.Success)
+        if (!SteamworksUtils.IsLimitedMode)
             return;
 
-        Multiplayer.Log($"Steam not detected, prompt for restart.");
-        MainMenuThingsAndStuff.Instance.ShowOkPopup("Steam not detected. Please restart the game with Steam running", () => { });
+        Multiplayer.Log("Limited multiplayer mode — direct IP connect only.");
+        MainMenuThingsAndStuff.Instance.ShowOkPopup(Locale.MAIN_MENU__LIMITED_MODE_NOTICE, () => { });
     }
 
     private void CleanUI()
@@ -328,11 +363,23 @@ public class ServerBrowserPane : MonoBehaviour
         buttonJoin = goJoin.GetComponent<ButtonDV>();
         buttonJoin.onClick.AddListener(JoinAction);
 
+        GameObject goTestJoin = this.gameObject.UpdateButton("ButtonTextIcon Rename", "ButtonTextIcon TestJoin", Locale.SERVER_BROWSER__TEST_JOIN_KEY, null, Multiplayer.AssetIndex.connectIcon);
+        if (goTestJoin != null)
+        {
+            buttonTestJoin = goTestJoin.GetComponent<ButtonDV>();
+            buttonTestJoin.onClick.AddListener(TestJoinAction);
+        }
+        else
+        {
+            Multiplayer.LogWarning("Test Join button could not be created.");
+        }
+
         buttonRefresh = goRefresh.GetComponent<ButtonDV>();
         buttonRefresh.onClick.AddListener(RefreshAction);
 
         //Lock out the join button until a server has been selected
         buttonJoin.ToggleInteractable(false);
+        buttonTestJoin?.ToggleInteractable(false);
     }
 
     private void SetupServerBrowser()
@@ -460,35 +507,195 @@ public class ServerBrowserPane : MonoBehaviour
         remoteServers.Clear();
 
         serverRefreshing = true;
-        //buttonJoin.ToggleInteractable(false);
         buttonRefresh.ToggleInteractable(false);
 
-        if (DVSteamworks.Success)
-            ListActiveLobbies();
+        pendingRefreshOperations = 1;
+        StartCoroutine(FetchPublicLobbyServers());
 
+        if (SteamworksUtils.HasFullMultiplayerAccess())
+        {
+            pendingRefreshOperations++;
+            StartCoroutine(ListActiveLobbiesWithTimeout());
+        }
     }
+
+    private void CompleteRefreshOperation(string source)
+    {
+        pendingRefreshOperations--;
+        Multiplayer.LogDebug(() => $"Server browser refresh step finished ({source}), pending: {pendingRefreshOperations}");
+
+        // Show HTTP results immediately; do not wait for Steam lobby query to finish.
+        RefreshGridView();
+
+        if (pendingRefreshOperations <= 0)
+            remoteRefreshComplete = true;
+    }
+
+    private static string GetLobbyServerBaseAddress()
+    {
+        string baseAddress = Multiplayer.Settings.LobbyServerAddress?.TrimEnd('/') ?? string.Empty;
+        return string.IsNullOrEmpty(baseAddress) ? "https://dv.mineit.space" : baseAddress;
+    }
+
+    private IEnumerator FetchPublicLobbyServers()
+    {
+        string baseAddress = GetLobbyServerBaseAddress();
+        string uri = $"{baseAddress}/list_game_servers";
+        Multiplayer.Log($"Fetching public server list from {uri}");
+
+        using UnityWebRequest webRequest = UnityWebRequest.Get(uri);
+        webRequest.redirectLimit = 5;
+        webRequest.timeout = (int)HTTP_LOBBY_TIMEOUT_SECONDS;
+        webRequest.downloadHandler = new DownloadHandlerBuffer();
+
+        yield return webRequest.SendWebRequest();
+
+        if (!IsWebRequestSuccessful(webRequest))
+        {
+            Multiplayer.LogError($"FetchPublicLobbyServers() failed: {webRequest.responseCode} {webRequest.error}\r\n{webRequest.downloadHandler?.text}");
+            CompleteRefreshOperation("http-lobby-failed");
+            yield break;
+        }
+
+        int httpServerCount = 0;
+        try
+        {
+            JArray entries = JArray.Parse(webRequest.downloadHandler.text);
+            foreach (JToken entry in entries)
+            {
+                try
+                {
+                    LobbyServerData server = LobbyServerData.FromLobbyListEntry(entry);
+                    if (server == null)
+                        continue;
+
+                    remoteServers.Add(server);
+                    httpServerCount++;
+                }
+                catch (Exception ex)
+                {
+                    Multiplayer.LogWarning($"Skipped malformed lobby entry: {ex.Message}");
+                }
+            }
+
+            Multiplayer.Log($"Fetched {httpServerCount} public lobby servers.");
+        }
+        catch (Exception ex)
+        {
+            Multiplayer.LogError($"FetchPublicLobbyServers() failed to parse response.\r\n{ex.Message}");
+        }
+
+        CompleteRefreshOperation("http-lobby");
+    }
+
+    private static bool IsWebRequestSuccessful(UnityWebRequest webRequest)
+    {
+#if UNITY_2020_1_OR_NEWER
+        return webRequest.result == UnityWebRequest.Result.Success;
+#else
+        return !webRequest.isNetworkError && !webRequest.isHttpError;
+#endif
+    }
+
+    private IEnumerator ListActiveLobbiesWithTimeout()
+    {
+        Task listTask = ListActiveLobbiesAsync();
+        float start = Time.realtimeSinceStartup;
+
+        while (!listTask.IsCompleted && Time.realtimeSinceStartup - start < STEAM_LOBBY_TIMEOUT_SECONDS)
+            yield return null;
+
+        if (!listTask.IsCompleted)
+            Multiplayer.LogWarning("Steam lobby list timed out — public HTTP servers are still shown.");
+
+        CompleteRefreshOperation("steam-lobby");
+    }
+
     private void JoinAction()
     {
         if (selectedServer == null || connectionState != ConnectionState.NotConnected)
             return;
 
+        if (!testJoinAttempt)
+            Multiplayer.Settings.TestJoinMode = false;
+
         buttonDirectIP.ToggleInteractable(false);
         buttonJoin.ToggleInteractable(false);
+        buttonTestJoin?.ToggleInteractable(false);
 
         //not making a direct connection
         direct = false;
-        portNumber = -1;
+        portNumber = selectedServer.port;
 
         var lobby = GetLobbyFromServer(selectedServer);
         if (lobby != null)
         {
             selectedLobby = (Lobby)lobby;
             _ = JoinLobby((Lobby)selectedLobby);
+            return;
+        }
+
+        if (IsHttpLobbyServer(selectedServer))
+        {
+            JoinHttpLobbyServer(selectedServer);
+            return;
+        }
+
+        Multiplayer.LogWarning($"JoinAction called but server is not joinable: {selectedServer.id}");
+        AttemptFail();
+    }
+
+    private void TestJoinAction()
+    {
+        if (selectedServer == null || connectionState != ConnectionState.NotConnected)
+            return;
+
+        Multiplayer.Log("Starting test join (mod compatibility checks bypassed on client)");
+        testJoinAttempt = true;
+        Multiplayer.Settings.TestJoinMode = true;
+        JoinAction();
+    }
+
+    private void ClearTestJoinAttempt()
+    {
+        if (!testJoinAttempt)
+            return;
+
+        testJoinAttempt = false;
+        Multiplayer.Settings.TestJoinMode = false;
+    }
+
+    private static bool IsHttpLobbyServer(IServerBrowserGameDetails server)
+    {
+        return server != null &&
+               !string.IsNullOrEmpty(server.id) &&
+               !ulong.TryParse(server.id, out _);
+    }
+
+    private void JoinHttpLobbyServer(IServerBrowserGameDetails server)
+    {
+        address = SelectConnectionAddress(server);
+        portNumber = NormalizePort(server.port);
+
+        if (string.IsNullOrEmpty(address) || portNumber < MIN_PORT || portNumber > MAX_PORT)
+        {
+            Multiplayer.LogWarning($"JoinHttpLobbyServer() invalid endpoint. Address: {address}, Port: {portNumber}");
+            AttemptFail();
+            return;
+        }
+
+        joinedLobby = null;
+        selectedLobby = null;
+
+        if (server.HasPassword)
+        {
+            connectionState = ConnectionState.AwaitingPassword;
+            ShowPasswordPopup();
         }
         else
         {
-            Multiplayer.LogWarning($"JoinAction called but lobby is null");
-            AttemptFail();
+            password = string.Empty;
+            InitiateConnection();
         }
     }
 
@@ -523,13 +730,21 @@ public class ServerBrowserPane : MonoBehaviour
             Multiplayer.Log($"Result: \"{selectedServer.GameVersion == MainMenuControllerPatch.MenuProvider.BuildVersionString}\" \"{selectedServer.MultiplayerVersion == Multiplayer.Ver}\"");
 
             bool canConnect = selectedServer.GameVersion == MainMenuControllerPatch.MenuProvider.BuildVersionString &&
-                              selectedServer.MultiplayerVersion == Multiplayer.Ver;
+                              selectedServer.MultiplayerVersion == Multiplayer.Ver &&
+                              (SteamworksUtils.HasFullMultiplayerAccess() || IsHttpLobbyServer(selectedServer)) &&
+                              selectedServerModsOk;
+
+            bool canTestJoin = selectedServer.GameVersion == MainMenuControllerPatch.MenuProvider.BuildVersionString &&
+                               selectedServer.MultiplayerVersion == Multiplayer.Ver &&
+                               (SteamworksUtils.HasFullMultiplayerAccess() || IsHttpLobbyServer(selectedServer));
 
             buttonJoin.ToggleInteractable(canConnect);
+            buttonTestJoin?.ToggleInteractable(canTestJoin);
         }
         else
         {
             buttonJoin.ToggleInteractable(false);
+            buttonTestJoin?.ToggleInteractable(false);
         }
     }
 
@@ -575,13 +790,19 @@ public class ServerBrowserPane : MonoBehaviour
 
             var localMods = ModCompatibilityManager.Instance.GetLocalMods();
 
-            BuildServerMods(selectedServer.RequiredMods, localMods);
-            BuildLocalMods(localMods);
+            bool requiredModsOk = BuildServerMods(selectedServer.RequiredMods, localMods);
+            bool localModsOk = BuildLocalMods(localMods);
+            selectedServerModsOk = requiredModsOk && localModsOk;
+
+            if (!selectedServerModsOk)
+                details.Append($"<br>{FORMAT_ALPHA}{Locale.SERVER_BROWSER__TEST_JOIN_HINT}</color>");
         }
         else
         {
             serverName.text = Locale.SERVER_BROWSER__INFO_TITLE;// "Server Browser Info";
-            detailsPane.text = Locale.Get(Locale.SERVER_BROWSER__INFO_CONTENT_KEY, [AUTO_REFRESH_TIME, REFRESH_MIN_TIME]);// "Welcome to Derail Valley Multiplayer Mod!<br><br>The server list refreshes automatically every 30 seconds, but you can refresh manually once every 10 seconds.";
+            detailsPane.text = SteamworksUtils.IsLimitedMode
+                ? Locale.MAIN_MENU__LIMITED_MODE_BROWSER_INFO
+                : Locale.Get(Locale.SERVER_BROWSER__INFO_CONTENT_KEY, [AUTO_REFRESH_TIME, REFRESH_MIN_TIME]);// "Welcome to Derail Valley Multiplayer Mod!<br><br>The server list refreshes automatically every 30 seconds, but you can refresh manually once every 10 seconds.";
 
             ClearModElements(elementRequiredMods);
             ClearModElements(elementExtraMods);
@@ -818,6 +1039,7 @@ public class ServerBrowserPane : MonoBehaviour
             }
             else
             {
+                portNumber = NormalizePort(portNumber);
                 ShowPasswordPopup();
             }
         };
@@ -896,15 +1118,72 @@ public class ServerBrowserPane : MonoBehaviour
     #region workflow
     private void UpdatePings()
     {
-        UpdatePingsSteam();
+        if (SteamworksUtils.HasFullMultiplayerAccess())
+            UpdatePingsSteam();
+
+        UpdatePingsDirect();
+    }
+
+    private void UpdatePingsDirect()
+    {
+        foreach (IServerBrowserGameDetails server in serverGridView.Items)
+        {
+            if (server is not LobbyServerData lobbyServer)
+                continue;
+
+            if (ulong.TryParse(server.id, out _))
+                continue;
+
+            string ipv4 = GetPingIpv4(lobbyServer);
+            if (string.IsNullOrEmpty(ipv4) && string.IsNullOrEmpty(lobbyServer.ipv6))
+                continue;
+
+            pingClient?.SendPing(lobbyServer.id, ipv4, lobbyServer.ipv6, NormalizePort(lobbyServer.port));
+        }
+    }
+
+    private void OnDirectPingResult(string serverId, int ping)
+    {
+        IServerBrowserGameDetails server = serverGridView.Items.FirstOrDefault(s => s.id == serverId);
+        if (server == null)
+            return;
+
+        server.Ping = ping;
+        UpdateElement(server);
+    }
+
+    private static int NormalizePort(int port)
+    {
+        return port is >= MIN_PORT and <= MAX_PORT ? port : DEFAULT_PORT;
+    }
+
+    private static string SelectConnectionAddress(IServerBrowserGameDetails server)
+    {
+        if (!string.IsNullOrEmpty(server.LocalIPv4) && NetworkAddressUtils.IsOnSameLAN(server.LocalIPv4))
+            return server.LocalIPv4;
+
+        if (!string.IsNullOrEmpty(server.ipv4))
+            return server.ipv4;
+
+        return server.ipv6;
+    }
+
+    private static string GetPingIpv4(LobbyServerData server)
+    {
+        if (!string.IsNullOrEmpty(server.LocalIPv4) && NetworkAddressUtils.IsOnSameLAN(server.LocalIPv4))
+            return server.LocalIPv4;
+
+        return server.ipv4;
     }
 
     private void InitiateConnection()
     {
 
-        Multiplayer.Log($"Initiating connection. Direct: {direct}, Address: {address}, Lobby: {selectedLobby?.Id.ToString()}");
+        Multiplayer.Log($"Initiating connection. Direct: {direct}, Address: {address}, Port: {portNumber}, Lobby: {selectedLobby?.Id.ToString()}");
 
         attempt = 0;
+        triedLocalIpv4Fallback = false;
+        triedIpv6Fallback = false;
         ShowConnectingPopup();
 
         if (!direct && joinedLobby != null)
@@ -1030,6 +1309,7 @@ public class ServerBrowserPane : MonoBehaviour
 
     private void AttemptFail()
     {
+        ClearTestJoinAttempt();
         connectionState = ConnectionState.Failed;
 
         if (connectingPopup != null)
@@ -1048,6 +1328,9 @@ public class ServerBrowserPane : MonoBehaviour
 
             if (buttonDirectIP != null && buttonDirectIP.gameObject != null)
                 buttonDirectIP.ToggleInteractable(true);
+
+            if (buttonTestJoin != null && buttonTestJoin.gameObject != null)
+                buttonTestJoin.ToggleInteractable(true);
         }
 
         StartCoroutine(ResetConnectionState());
@@ -1063,9 +1346,21 @@ public class ServerBrowserPane : MonoBehaviour
     {
         Multiplayer.Log($"Disconnected due to: {reason}, \"{message}\"");
 
+        ClearTestJoinAttempt();
+
+        if (TryRetryWithAlternateAddress(reason))
+            return;
+
         string displayMessage = !string.IsNullOrEmpty(message)
             ? message
             : GetDisplayMessageForDisconnect(reason);
+
+        if (reason is DisconnectReason.ConnectionFailed or DisconnectReason.Timeout or DisconnectReason.NetworkUnreachable)
+        {
+            displayMessage += $"\n\n{address}:{portNumber}";
+            if (SteamworksUtils.IsLimitedMode)
+                displayMessage += $"\n\n{Locale.DISCONN_REASON__HOST_UNREACHABLE_LIMITED_HINT}";
+        }
 
         Multiplayer.LogDebug(() => "OnDisconnect() Leaving Lobby");
         joinedLobby?.Leave();
@@ -1079,6 +1374,46 @@ public class ServerBrowserPane : MonoBehaviour
             Multiplayer.LogDebug(() => "OnDisconnect() Queuing");
             MainMenuThingsAndStuff.Instance?.ShowOkPopup(displayMessage, () => { });
         });
+    }
+
+    private bool TryRetryWithAlternateAddress(DisconnectReason reason)
+    {
+        if (reason != DisconnectReason.ConnectionFailed &&
+            reason != DisconnectReason.Timeout &&
+            reason != DisconnectReason.NetworkUnreachable)
+        {
+            return false;
+        }
+
+        if (direct || selectedServer == null)
+            return false;
+
+        if (!triedLocalIpv4Fallback &&
+            connectionState == ConnectionState.AttemptingIPv4 &&
+            !string.IsNullOrEmpty(selectedServer.LocalIPv4) &&
+            selectedServer.LocalIPv4 != address)
+        {
+            Multiplayer.Log($"Connection to {address} failed; retrying via LAN address {selectedServer.LocalIPv4}");
+            triedLocalIpv4Fallback = true;
+            address = selectedServer.LocalIPv4;
+            connectionState = ConnectionState.NotConnected;
+            AttemptIPv4();
+            return true;
+        }
+
+        if (!triedIpv6Fallback &&
+            connectionState == ConnectionState.AttemptingIPv4 &&
+            !string.IsNullOrEmpty(selectedServer.ipv6))
+        {
+            Multiplayer.Log($"IPv4 connection failed; retrying via IPv6 {selectedServer.ipv6}");
+            triedIpv6Fallback = true;
+            address = selectedServer.ipv6;
+            connectionState = ConnectionState.NotConnected;
+            AttemptIPv6();
+            return true;
+        }
+
+        return false;
     }
 
     private string GetDisplayMessageForDisconnect(DisconnectReason reason)
@@ -1098,38 +1433,41 @@ public class ServerBrowserPane : MonoBehaviour
 
 
     #region steam lobby
-    private async void ListActiveLobbies()
+    private async Task ListActiveLobbiesAsync()
     {
-        lobbies = await SteamMatchmaking.LobbyList.WithMaxResults(100)
-                                                  .FilterDistanceWorldwide()
-                                                  .WithSlotsAvailable(-1)
-                                                  //.WithKeyValue(SteamworksUtils.MP_MOD_KEY, string.Empty)
-                                                  .RequestAsync();
-
-        Multiplayer.LogDebug(() => $"ListActiveLobbies() lobbies found: {lobbies?.Count()}");
-
-        remoteServers.Clear();
-
-        if (lobbies != null)
+        try
         {
-            var myLoc = SteamNetworkingUtils.LocalPingLocation;
+            lobbies = await SteamMatchmaking.LobbyList.WithMaxResults(100)
+                                                      .FilterDistanceWorldwide()
+                                                      .WithSlotsAvailable(-1)
+                                                      .RequestAsync();
 
-            foreach (var lobby in lobbies)
+            int steamLobbyCount = lobbies?.Length ?? 0;
+            Multiplayer.LogDebug(() => $"ListActiveLobbies() lobbies found: {steamLobbyCount}");
+
+            if (lobbies != null)
             {
-                LobbyServerData server = SteamworksUtils.GetLobbyData(lobby);
+                foreach (var lobby in lobbies)
+                {
+                    LobbyServerData server = SteamworksUtils.GetLobbyData(lobby);
 
-                server.id = lobby.Id.ToString();
+                    server.id = lobby.Id.ToString();
 
-                server.CurrentPlayers = lobby.MemberCount;
-                server.MaxPlayers = lobby.MaxMembers;
+                    server.CurrentPlayers = lobby.MemberCount;
+                    server.MaxPlayers = lobby.MaxMembers;
 
-                remoteServers.Add(server);
+                    remoteServers.Add(server);
 
-                Multiplayer.LogDebug(() => $"ListActiveLobbies() lobby {server.Name}, {lobby.MemberCount}/{lobby.MaxMembers}");
-
+                    Multiplayer.LogDebug(() => $"ListActiveLobbies() lobby {server.Name}, {lobby.MemberCount}/{lobby.MaxMembers}");
+                }
             }
+
+            Multiplayer.Log($"Fetched {steamLobbyCount} Steam lobbies.");
         }
-        remoteRefreshComplete = true;
+        catch (Exception ex)
+        {
+            Multiplayer.LogError($"ListActiveLobbies() failed.\r\n{ex.Message}");
+        }
     }
 
     private void UpdatePingsSteam()
@@ -1147,7 +1485,11 @@ public class ServerBrowserPane : MonoBehaviour
                         NetPingLocation? location = NetPingLocation.TryParseFromString(strLoc);
 
                         if (location != null)
-                            server.Ping = SteamNetworkingUtils.EstimatePingTo((NetPingLocation)location) / 2; //normalise to one way ping
+                        {
+                            int estimatedPing = SteamNetworkingUtils.EstimatePingTo((NetPingLocation)location);
+                            if (estimatedPing >= 0)
+                                server.Ping = estimatedPing / 2;
+                        }
                     }
                 }
 
@@ -1191,6 +1533,8 @@ public class ServerBrowserPane : MonoBehaviour
                 existingServer.TimePassed = server.TimePassed;
                 existingServer.CurrentPlayers = server.CurrentPlayers;
                 existingServer.LocalIPv4 = server.LocalIPv4;
+                existingServer.ipv4 = server.ipv4;
+                existingServer.ipv6 = server.ipv6;
                 existingServer.LastSeen = server.LastSeen;
             }
             else

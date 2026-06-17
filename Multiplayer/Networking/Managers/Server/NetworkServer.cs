@@ -96,7 +96,9 @@ public class NetworkServer : NetworkManager
 
     private uint lastTick;
 
-    public NetworkServer(IDifficulty difficulty, Settings settings, bool singlePlayer, LobbyServerData serverData) : base(settings)
+    private SteamWorksTransport steamRelayTransport;
+
+    public NetworkServer(IDifficulty difficulty, Settings settings, bool singlePlayer, LobbyServerData serverData) : base(settings, NetworkTransportMode.LiteNetLib)
     {
         Log($"Server created for {(singlePlayer ? "single player" : "multiplayer")} game");
 
@@ -115,14 +117,41 @@ public class NetworkServer : NetworkManager
         WorldStreamingInit.LoadingFinished += OnLoaded;
 
         //Try to get our static IPv6 Address we will need this for IPv6 NAT punching to be reliable
+        bool started;
         if (IPAddress.TryParse(LobbyServerManager.GetStaticIPv6Address(), out IPAddress ipv6Address))
         {
             //start the connection, IPv4 messages can come from anywhere, IPv6 messages need to specifically come from the static IPv6
-            return base.Start(IPAddress.Any, ipv6Address, port);
+            started = base.Start(IPAddress.Any, ipv6Address, port);
+        }
+        else
+        {
+            //we're not running IPv6, start as normal
+            started = base.Start(port);
         }
 
-        //we're not running IPv6, start as normal
-        return base.Start(port);
+        if (!started)
+            return false;
+
+        if (SteamworksUtils.HasFullMultiplayerAccess())
+            StartSteamRelay();
+
+        return true;
+    }
+
+    private void StartSteamRelay()
+    {
+        steamRelayTransport = new SteamWorksTransport();
+        AttachTransport(steamRelayTransport);
+        steamRelayTransport.UpdateSettings(Multiplayer.Settings);
+
+        if (!steamRelayTransport.StartRelay())
+            LogWarning("Steam relay socket failed to start — Steam lobby joins may not work.");
+    }
+
+    public override void PollEvents()
+    {
+        base.PollEvents();
+        steamRelayTransport?.PollEvents();
     }
 
     public override void Stop()
@@ -149,6 +178,13 @@ public class NetworkServer : NetworkManager
             player.Dispose();
 
         NetworkLifecycle.Instance.OnTick -= OnTick;
+
+        if (steamRelayTransport != null)
+        {
+            DetachTransport(steamRelayTransport);
+            steamRelayTransport.Stop(true);
+            steamRelayTransport = null;
+        }
 
         base.Stop();
     }
@@ -251,24 +287,46 @@ public class NetworkServer : NetworkManager
         NetworkedPitStopStation.InitialisePitStops();
         NetworkedCashRegisterWithModules.InitialiseCashRegisters();
 
+        ProcessQueuedJoinRequests();
+        CompleteHostLoadingIfNeeded();
+
+        lastTick = NetworkLifecycle.Instance.Tick;
+        NetworkLifecycle.Instance.OnTick += OnTick;
+    }
+
+    private void ProcessQueuedJoinRequests()
+    {
         while (joinQueue.Count > 0)
         {
             ITransportPeer peer = joinQueue.Dequeue();
 
-            // Assuming the `peer.ConnectionState` property exists and is being checked
-            if (peer.ConnectionState.Equals(TransportConnectionState.Connected))
+            if (peer.ConnectionState == TransportConnectionState.Disconnected)
             {
-                System.Console.WriteLine("Connection is established.");
-                OnServerboundLoadStateUpdatePacket(new ServerboundLoadStateUpdatePacket { LoadState = PlayerLoadingState.ReadyForWorldState }, peer);
+                LogWarning($"Skipping queued peer {peer.Id} — disconnected before server finished loading");
+                continue;
             }
-            else
-            {
-                System.Console.WriteLine("Connection is not established.");
-            }
-        }
 
-        lastTick = NetworkLifecycle.Instance.Tick;
-        NetworkLifecycle.Instance.OnTick += OnTick;
+            OnServerboundLoadStateUpdatePacket(new ServerboundLoadStateUpdatePacket { LoadState = PlayerLoadingState.ReadyForWorldState }, peer);
+        }
+    }
+
+    private void CompleteHostLoadingIfNeeded()
+    {
+        if (!IsLoaded)
+            return;
+
+        foreach (KeyValuePair<ITransportPeer, ServerPlayer> entry in peerToPlayer.ToList())
+        {
+            ServerPlayer player = entry.Value;
+            if (player.LoadingState >= PlayerLoadingState.Complete)
+                continue;
+
+            if (!NetworkLifecycle.Instance.IsHost(player))
+                continue;
+
+            Log($"Completing host loading for {player.Username}");
+            OnServerboundLoadStateUpdatePacket(new ServerboundLoadStateUpdatePacket { LoadState = PlayerLoadingState.ReadyForWorldState }, entry.Key);
+        }
     }
 
     private void OnTick(uint tick)
@@ -285,7 +343,23 @@ public class NetworkServer : NetworkManager
 
     public bool TryGetServerPlayer(ITransportPeer peer, out ServerPlayer player)
     {
-        return peerToPlayer.TryGetValue(peer, out player);
+        if (peerToPlayer.TryGetValue(peer, out player))
+            return true;
+
+        foreach (KeyValuePair<ITransportPeer, ServerPlayer> entry in peerToPlayer)
+        {
+            if (entry.Key.Id != peer.Id)
+                continue;
+
+            player = entry.Value;
+            peerToPlayer.Remove(entry.Key);
+            peerToPlayer[peer] = player;
+            player.SetPeer(peer);
+            return true;
+        }
+
+        player = null;
+        return false;
     }
 
     public bool TryGetServerPlayer(byte playerId, out ServerPlayer player)
@@ -308,6 +382,28 @@ public class NetworkServer : NetworkManager
     public override void OnPeerConnected(ITransportPeer peer)
     {
         LogDebug(() => $"OnPeerConnected({peer.Id})");
+        RemapPeerIfNeeded(peer);
+        CompleteHostLoadingIfNeeded();
+    }
+
+    private void RemapPeerIfNeeded(ITransportPeer peer)
+    {
+        foreach (KeyValuePair<ITransportPeer, ServerPlayer> entry in peerToPlayer.ToList())
+        {
+            if (entry.Key == peer || entry.Key.Id != peer.Id)
+                continue;
+
+            ServerPlayer player = entry.Value;
+            peerToPlayer.Remove(entry.Key);
+            peerToPlayer[peer] = player;
+            player.SetPeer(peer);
+
+            if (peers.TryGetValue(player.PlayerId, out ITransportPeer mappedPeer) && mappedPeer != peer)
+                peers[player.PlayerId] = peer;
+
+            LogDebug(() => $"Remapped player {player.Username} to connected peer {peer.Id}");
+            return;
+        }
     }
 
     public override void OnPeerDisconnected(ITransportPeer peer, DisconnectReason disconnectReason)
@@ -1109,7 +1205,12 @@ public class NetworkServer : NetworkManager
         var validation = ModCompatibilityManager.Instance.ValidateClientMods(packet.Mods);
         if (!validation.IsValid)
         {
-
+            if (packet.TestJoin && Multiplayer.Settings.AllowTestJoins)
+            {
+                LogWarning($"Allowing test join for {packet.Username} (mod validation skipped)");
+            }
+            else
+            {
             LogWarning($"Denied login due to mod mismatch! {validation.Missing.Count} missing, {validation.Extra} extra");
             LogDebug(() =>
             {
@@ -1141,6 +1242,7 @@ public class NetworkServer : NetworkManager
             };
             request.Reject(WritePacket(denyPacket));
             return;
+            }
         }
 
         // Unpause physics
@@ -1182,8 +1284,7 @@ public class NetworkServer : NetworkManager
 
         if (player.LoadingState >= packet.LoadState)
         {
-            LogWarning($"Player {player.Username} reported load state {packet.LoadState}, but is currently at load state {player.LoadingState}!");
-            KickPlayer(player);
+            LogDebug(() => $"Ignoring load state {packet.LoadState} from {player.Username}; already at {player.LoadingState}");
             return;
         }
 
@@ -1992,8 +2093,7 @@ public class NetworkServer : NetworkManager
     #region Unconnected Packet Handling
     private void OnUnconnectedPingPacket(UnconnectedPingPacket packet, IPEndPoint endPoint)
     {
-        //Log($"OnUnconnectedPingPacket({endPoint.Address})");
-        //SendUnconnectedPacket(packet, endPoint.Address.ToString(), endPoint.Port);
+        SendUnconnectedPacket(packet, endPoint);
     }
 
     private void OnCommonPitStopInteractionPacket(CommonPitStopInteractionPacket packet, ITransportPeer peer)

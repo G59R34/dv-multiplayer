@@ -68,11 +68,11 @@ public class HostGamePane : MonoBehaviour
     {
         Multiplayer.Log("HostGamePane Started");
 
-        if (DVSteamworks.Success)
+        if (!SteamworksUtils.IsLimitedMode)
             return;
 
-        Multiplayer.Log($"Steam not detected, prompt for restart.");
-        MainMenuThingsAndStuff.Instance.ShowOkPopup("Steam not detected. Please restart the game with Steam running", () => { });
+        Multiplayer.Log("Limited multiplayer mode — direct IP hosting only.");
+        MainMenuThingsAndStuff.Instance.ShowOkPopup(Locale.MAIN_MENU__LIMITED_MODE_NOTICE, () => { });
     }
 
     public void OnEnable()
@@ -80,6 +80,7 @@ public class HostGamePane : MonoBehaviour
         this.SetupListeners(true);
 
         incompatibleMods = ModCompatibilityManager.Instance.CheckModCompatibility();
+        ApplyLimitedModeRestrictions();
         ValidateInputs(null);
     }
 
@@ -384,6 +385,17 @@ public class HostGamePane : MonoBehaviour
 
     }
 
+    private void ApplyLimitedModeRestrictions()
+    {
+        if (!SteamworksUtils.IsLimitedMode || gameVisibility == null)
+            return;
+
+        // Steam friends/public lobbies are unavailable without Steam ownership.
+        // Public HTTP lobby listing still works for direct IP connections.
+        if (gameVisibility.SelectedIndex > 0)
+            gameVisibility.SetSelectedIndex(0);
+    }
+
     #endregion
 
     #region UI callbacks
@@ -392,9 +404,6 @@ public class HostGamePane : MonoBehaviour
         bool valid = true;
 
         if (incompatibleMods)
-            valid = false;
-
-        if (!DVSteamworks.Success)
             valid = false;
 
         if (serverName.text.Trim() == "" || serverName.text.Length > MAX_SERVER_NAME_LEN)
@@ -420,7 +429,9 @@ public class HostGamePane : MonoBehaviour
             serverData.port = (port.text == "") ? Multiplayer.Settings.Port : int.Parse(port.text); ;
             serverData.Name = serverName.text.Trim();
             serverData.HasPassword = password.text != "";
-            serverData.Visibility = (ServerVisibility)gameVisibility.SelectedIndex;
+            serverData.Visibility = SteamworksUtils.IsLimitedMode
+                ? ServerVisibility.Private
+                : (ServerVisibility)gameVisibility.SelectedIndex;
 
             serverData.GameMode = 0; //replaced with details from save / new game
             serverData.Difficulty = 0; //replaced with details from save / new game

@@ -31,6 +31,11 @@ public class ServerPlayer : IDisposable
     #endregion
 
     public ITransportPeer Peer { get; private set; }
+
+    internal void SetPeer(ITransportPeer peer)
+    {
+        Peer = peer;
+    }
     public byte PlayerId { get; private set; }
     internal PlayerLoadingState LoadingState { get; set; } = PlayerLoadingState.None;
     public DateTime LastLogin { get; set; }

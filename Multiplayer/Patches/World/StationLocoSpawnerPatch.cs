@@ -23,12 +23,15 @@ public static class StationLocoSpawner_Start_Patch
 
     private static IEnumerator WaitForSetup(StationLocoSpawner __instance)
     {
-        if (!AStartGameData.carsAndJobsLoadingFinished || CarSpawner.Instance.PoolSetupInProgress)
+        while (!AStartGameData.carsAndJobsLoadingFinished || CarSpawner.Instance.PoolSetupInProgress)
             yield return null;
+
         while (NetworkLifecycle.Instance.Client == null)
             yield return null;
+
         if (!NetworkLifecycle.Instance.IsHost())
             yield break;
+
         __instance.StartCoroutine(CheckShouldSpawn(__instance));
     }
 

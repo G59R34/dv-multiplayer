@@ -45,6 +45,26 @@ public class SteamWorksTransport : ITransport
         return true;//return Start(0);
     }
 
+    public bool StartRelay()
+    {
+        Multiplayer.LogDebug(() => $"SteamWorksTransport.StartRelay()");
+
+        var server = SteamNetworkingSockets.CreateRelaySocket<SteamServerManager>();
+
+        if (server != null)
+        {
+            Multiplayer.LogDebug(() => "SteamWorksTransport.StartRelay() relay socket created");
+            server.transport = this;
+            servers.Add(server);
+            IsRunning = true;
+            Multiplayer.Log("Steam relay socket started");
+            return true;
+        }
+
+        Multiplayer.LogError("SteamWorksTransport.StartRelay() failed to create relay socket");
+        return false;
+    }
+
     public bool Start(int port)
     {
         Multiplayer.LogDebug(() => $"SteamWorksTransport.Start({port})");

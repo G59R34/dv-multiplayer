@@ -1,0 +1,20 @@
+Key,Type,Desc,English
+dvmp/menu/universal,Text,,Universal
+dvmp/menu/universal_join,Text,,Universal Join
+dvmp/menu/universal_desc,Text,,Join DVMP servers with automatic mod sync
+dvmp/sync/title,Text,,Mod Sync
+dvmp/sync/downloading,Text,,Downloading {0}...
+dvmp/sync/installing,Text,,Installing {0}...
+dvmp/sync/complete,Text,,All mods synced
+dvmp/sync/restart_required,Text,,Restart the game to enable synced mods
+dvmp/sync/failed,Text,,Mod sync failed: {0}
+dvmp/browser/title,Text,,UNIVERSAL SERVERS
+dvmp/browser/refresh,Text,,Refresh
+dvmp/browser/join,Text,,Join
+dvmp/browser/address,Text,,Server Address
+dvmp/browser/http_port,Text,,HTTP Port
+dvmp/browser/no_servers,Text,,Enter a server address or refresh the public list
+dvmp/browser/syncing,Text,,Syncing mods from server...
+dvmp/browser/connecting,Text,,Connecting to game server...
+dvmp/browser/players,Text,,{0}/{1} players
+dvmp/browser/mods,Text,,{0} mods required

@@ -246,6 +246,8 @@ public class NetworkedStationController : IdMonoBehaviour<uint, NetworkedStation
         abandonedJobs = StationController.logicStation.abandonedJobs;
         completedJobs = StationController.logicStation.completedJobs;
 
+        RegisterExistingJobs();
+
         //Multiplayer.Log($"NetworkedStation.Awake({StationController.logicStation.ID})");
 
         foreach (JobValidator validator in jobValidators)
@@ -267,6 +269,9 @@ public class NetworkedStationController : IdMonoBehaviour<uint, NetworkedStation
     //Adding job
     public void AddJob(Job job)
     {
+        if (job == null || NetworkedJob.TryGetFromJob(job, out _))
+            return;
+
         NetworkedJob networkedJob = new GameObject($"NetworkedJob {job.ID}").AddComponent<NetworkedJob>();
         networkedJob.Initialize(job, this);
         NetworkedJobs.Add(networkedJob);
@@ -275,6 +280,25 @@ public class NetworkedStationController : IdMonoBehaviour<uint, NetworkedStation
 
         //Setup handlers
         networkedJob.OnJobDirty += OnJobDirty;
+    }
+
+    private void RegisterExistingJobs()
+    {
+        if (!NetworkLifecycle.Instance.IsHost())
+            return;
+
+        RegisterExistingJobList(availableJobs);
+        RegisterExistingJobList(takenJobs);
+        RegisterExistingJobList(abandonedJobs);
+    }
+
+    private void RegisterExistingJobList(List<Job> jobs)
+    {
+        if (jobs == null)
+            return;
+
+        foreach (Job job in jobs)
+            AddJob(job);
     }
 
     private void OnJobDirty(NetworkedJob job)

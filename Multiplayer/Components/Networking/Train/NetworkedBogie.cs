@@ -11,6 +11,12 @@ public class NetworkedBogie : TickedQueue<BogieData>
     public Bogie Bogie { get; private set; }
     private Rigidbody rb;
 
+    private BogieData targetSnapshot;
+    private bool hasTarget;
+    private double displayedSpan;
+    private ushort displayedTrackNetId;
+    private bool hasDisplayedSpan;
+
     protected override void OnEnable()
     {
         StartCoroutine(WaitForBogie());
@@ -50,9 +56,44 @@ public class NetworkedBogie : TickedQueue<BogieData>
 
     protected override void Process(BogieData snapshot, uint snapshotTick)
     {
+        targetSnapshot = snapshot;
+        hasTarget = true;
 
-        //Multiplayer.LogDebug(()=>$"NetworkedBogie.Process({identifier}) DataFlags: {snapshot.DataFlags}, {snapshotTick}, {snapshot.TrackNetId}, {snapshot.PositionAlongTrack} {snapshot.TrackDirection}");
+        bool trackChanged = snapshot.IncludesTrackData && snapshot.TrackNetId != displayedTrackNetId;
+        if (!TrainMovementSmoothing.Enabled || trackChanged || snapshot.HasDerailed)
+        {
+            if (!hasDisplayedSpan)
+            {
+                displayedSpan = snapshot.PositionAlongTrack;
+                displayedTrackNetId = snapshot.TrackNetId;
+                hasDisplayedSpan = true;
+            }
 
+            ApplySnapshot(snapshot, snapshot.PositionAlongTrack, snapshotTick);
+        }
+    }
+
+    private void FixedUpdate()
+    {
+        if (!hasTarget || Bogie == null || rb == null || !TrainMovementSmoothing.Enabled)
+            return;
+
+        if (targetSnapshot.HasDerailed)
+            return;
+
+        double span = TrainMovementSmoothing.SmoothSpan(displayedSpan, targetSnapshot.PositionAlongTrack, Time.fixedDeltaTime);
+        ApplySnapshot(targetSnapshot, span, 0);
+    }
+
+    public override void Clear()
+    {
+        base.Clear();
+        hasTarget = false;
+        hasDisplayedSpan = false;
+    }
+
+    private void ApplySnapshot(BogieData snapshot, double span, uint snapshotTick)
+    {
         if (Bogie == null || rb == null || Bogie.HasDerailed)
             return;
 
@@ -71,23 +112,37 @@ public class NetworkedBogie : TickedQueue<BogieData>
             }
 
             if (Bogie.track != track.RailTrack)
-                Bogie.SetTrack(track.RailTrack, snapshot.PositionAlongTrack, snapshot.TrackDirection);
+                Bogie.SetTrack(track.RailTrack, span, snapshot.TrackDirection);
             else
-                Bogie.traveller.MoveToSpan(snapshot.PositionAlongTrack);
+                Bogie.traveller.MoveToSpan(span);
+        }
+        else if (Bogie.track)
+        {
+            Bogie.traveller.MoveToSpan(span);
         }
         else
         {
-            if (Bogie.track)
-                Bogie.traveller.MoveToSpan(snapshot.PositionAlongTrack);
-            else
-                Multiplayer.LogWarning($"NetworkedBogie.Process({identifier}) No track for current bogie for bogie: {Bogie?.Car?.ID}, unable to move position!");
+            Multiplayer.LogWarning($"NetworkedBogie.Process({identifier}) No track for current bogie for bogie: {Bogie?.Car?.ID}, unable to move position!");
+            return;
         }
 
-        int physicsSteps = Mathf.FloorToInt((NetworkLifecycle.Instance.Tick - (float)snapshotTick) / NetworkLifecycle.TICK_RATE / Time.fixedDeltaTime) + 1;
-        for (int i = 0; i < physicsSteps; i++)
+        displayedSpan = span;
+        displayedTrackNetId = snapshot.TrackNetId;
+        hasDisplayedSpan = true;
+
+        if (snapshotTick > 0)
         {
-            var z = transform.InverseTransformDirection(rb.velocity).z;
-            Bogie.UpdatePointSetTraveller(z);
+            int physicsSteps = Mathf.FloorToInt((NetworkLifecycle.Instance.Tick - (float)snapshotTick) / NetworkLifecycle.TICK_RATE / Time.fixedDeltaTime) + 1;
+            for (int i = 0; i < physicsSteps; i++)
+            {
+                float localSpeed = transform.InverseTransformDirection(rb.velocity).z;
+                Bogie.UpdatePointSetTraveller(localSpeed);
+            }
+        }
+        else
+        {
+            float localSpeed = transform.InverseTransformDirection(rb.velocity).z;
+            Bogie.UpdatePointSetTraveller(localSpeed);
         }
     }
 }

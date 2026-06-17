@@ -21,8 +21,10 @@ public class Settings : UnityModManager.ModSettings, IDrawable
 
     public int SettingsVer = CURRENT_VERSION;
 
+    public bool ShowSteamNameOption = true;
+
     [Header("Player")]
-    [Draw("Use Steam Name", Tooltip = "Use your Steam name as your username in-game.")]
+    [Draw("Use Steam Name", Tooltip = "Use your Steam name as your username in-game.", VisibleOn = "ShowSteamNameOption|true")]
     public bool UseSteamName = true;
     public string LastSteamName = string.Empty;
     public ulong SteamId = 0;
@@ -41,6 +43,8 @@ public class Settings : UnityModManager.ModSettings, IDrawable
     public string ServerName = "";
     [Draw("Password", Tooltip = "The password required to join your server. Leave blank for no password.")]
     public string Password = "";
+    [Draw("Allow Test Joins", Tooltip = "Let clients in test join mode connect without matching your mod list. Use for connection testing only.")]
+    public bool AllowTestJoins;
     [Draw("Server Visibility")]
     public ServerVisibility Visibility = ServerVisibility.Public;
     public bool PublicGame = true;
@@ -79,6 +83,12 @@ public class Settings : UnityModManager.ModSettings, IDrawable
     public KeyCode ChatKey = KeyCode.Return;
     [Draw("Hide Chat Messages", Tooltip = "Hide incoming chat messages.")]
     public bool HideChatMessages = false;
+    [Draw("Smooth Remote Trains", Tooltip = "Smoothly interpolate remote locomotives and cars instead of snapping to each network update.")]
+    public bool SmoothTrainMovement = true;
+    [Draw("Train Smoothing Strength", Tooltip = "Higher values snap faster; lower values feel smoother but add more lag.", VisibleOn = "SmoothTrainMovement|true")]
+    public float TrainSmoothingStrength = 14f;
+    [Draw("Test Join Mode", Tooltip = "Join servers without matching mod lists. The host must enable Allow Test Joins. Use Test Join in the server browser for a one-off attempt.")]
+    public bool TestJoinMode;
 
     [Space(10)]
     [Header("Advanced Settings")]
@@ -119,6 +129,7 @@ public class Settings : UnityModManager.ModSettings, IDrawable
     public void Draw(UnityModManager.ModEntry modEntry)
     {
         Settings self = this;
+        ShowSteamNameOption = SteamworksUtils.HasFullMultiplayerAccess();
 
 #if DEBUG
         if (GUILayout.Button("Dump Save Json"))
@@ -133,6 +144,19 @@ public class Settings : UnityModManager.ModSettings, IDrawable
 
     public override void Save(UnityModManager.ModEntry modEntry)
     {
+        if (Multiplayer.ModEntry != null)
+        {
+            try
+            {
+                if (SteamworksUtils.IsLimitedMode)
+                    UseSteamName = false;
+            }
+            catch (Exception ex)
+            {
+                Multiplayer.LogWarning($"Failed to apply limited-mode username settings.\r\n{ex.Message}");
+            }
+        }
+
         LastSteamName = LastSteamName.Trim().Truncate(MAX_USERNAME_LENGTH);
         Username = Username.Trim().Truncate(MAX_USERNAME_LENGTH);
 
@@ -165,7 +189,7 @@ public class Settings : UnityModManager.ModSettings, IDrawable
     {
         string username = Username;
 
-        if (Multiplayer.Settings.UseSteamName)
+        if (Multiplayer.Settings.UseSteamName && SteamworksUtils.HasFullMultiplayerAccess())
         {
             if (SteamworksUtils.GetSteamUser(out string steamUsername, out ulong steamId))
             {
@@ -188,9 +212,23 @@ public class Settings : UnityModManager.ModSettings, IDrawable
 
         data.SettingsVer = GetCurrentVersion();
 
-        data.Save(modEntry);
+        Persist(data, modEntry);
 
         return data;
+    }
+
+    private static void Persist(Settings data, UnityModManager.ModEntry modEntry)
+    {
+        data.LastSteamName = data.LastSteamName.Trim().Truncate(MAX_USERNAME_LENGTH);
+        data.Username = data.Username.Trim().Truncate(MAX_USERNAME_LENGTH);
+
+        data.Port = Mathf.Clamp(data.Port, 1024, 49151);
+        data.MaxPlayers = Mathf.Clamp(data.MaxPlayers, 1, byte.MaxValue);
+        data.Password = data.Password?.Trim();
+
+        data.ChatKey = data.ChatKey == KeyCode.None ? KeyCode.Return : data.ChatKey;
+
+        Save(data, modEntry);
     }
 
     private static int GetCurrentVersion()

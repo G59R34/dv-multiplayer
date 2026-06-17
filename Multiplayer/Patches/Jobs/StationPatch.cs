@@ -10,15 +10,13 @@ public static class Station_AddJobToStation_Patch
 {
     private static bool Prefix(Station __instance, Job job)
     {
-        Multiplayer.Log($"Station.AddJobToStation() adding NetworkJob for stationId: {__instance.ID}, jobId: {job.ID}");
+        if (!NetworkLifecycle.Instance.IsHost())
+            return true;
 
-        if (NetworkLifecycle.Instance.IsHost())
-        {
-            if(!NetworkedStationController.GetFromStationId(__instance.ID, out NetworkedStationController netStationController))
-                return false;
-        
+        if (NetworkedStationController.GetFromStationId(__instance.ID, out NetworkedStationController netStationController))
             netStationController.AddJob(job);
-        }
+        else
+            Multiplayer.LogDebug(() => $"Station.AddJobToStation() networked station not ready for {__instance.ID}, job {job.ID} will register after init");
 
         return true;
     }

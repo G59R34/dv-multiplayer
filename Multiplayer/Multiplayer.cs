@@ -53,15 +53,16 @@ public static class Multiplayer
     public static bool Load(UnityModManager.ModEntry modEntry)
     {
         ModEntry = modEntry;
-        Settings = Settings.Load(modEntry);//Settings.Load<Settings>(modEntry);
-        ModEntry.OnGUI = Settings.Draw;
-        ModEntry.OnSaveGUI = Settings.Save;
-        ModEntry.OnLateUpdate = LateUpdate;
 
         Harmony harmony = null;
 
         try
         {
+            Settings = Settings.Load(modEntry);
+            ModEntry.OnGUI = Settings.Draw;
+            ModEntry.OnSaveGUI = Settings.Save;
+            ModEntry.OnLateUpdate = LateUpdate;
+
             File.Delete(LOG_FILE);
 
             Locale.Load(ModEntry.Path);

@@ -159,8 +159,9 @@ public class NetworkLifecycle : SingletonBehaviour<NetworkLifecycle>
     {
         if (Client != null)
             throw new InvalidOperationException("NetworkManager already exists!");
-        NetworkClient client = new(Multiplayer.Settings, isSinglePlayer);
-        client.Start(address, port, password, isSinglePlayer, onDisconnect);
+        NetworkClient client = new(Multiplayer.Settings, isSinglePlayer, port < 0);
+        if (!client.Start(address, port, password, isSinglePlayer, onDisconnect))
+            return;
 
         Client = client;
 

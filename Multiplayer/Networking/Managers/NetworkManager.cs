@@ -8,11 +8,18 @@ using Multiplayer.Networking.Data.Train;
 using Multiplayer.Networking.Data.World;
 using Multiplayer.Networking.Serialization;
 using Multiplayer.Networking.TransportLayers;
+using Multiplayer.Utils;
 using System;
 using System.Net;
 using System.Net.Sockets;
 
 namespace Multiplayer.Networking.Managers;
+
+public enum NetworkTransportMode
+{
+    LiteNetLib,
+    SteamRelay
+}
 
 public abstract class NetworkManager
 {
@@ -23,6 +30,7 @@ public abstract class NetworkManager
 
     private readonly ITransport transport;
     protected readonly NetManager netManager;
+    public NetworkTransportMode TransportMode { get; }
 
     protected abstract string LogPrefix { get; }
 
@@ -30,18 +38,15 @@ public abstract class NetworkManager
     public bool IsRunning => transport.IsRunning;
     public bool IsProcessingPacket { get; private set; }
 
-    protected NetworkManager(Settings settings)
+    protected NetworkManager(Settings settings, NetworkTransportMode transportMode)
     {
+        TransportMode = transportMode;
         netPacketProcessor = new NetPacketProcessor();
-        //transport = new LiteNetLibTransport();
-        transport = new SteamWorksTransport();
+        transport = transportMode == NetworkTransportMode.SteamRelay
+            ? new SteamWorksTransport()
+            : new LiteNetLibTransport();
 
-        transport.OnConnectionRequest += OnConnectionRequest;
-        transport.OnPeerConnected += OnPeerConnected;
-        transport.OnPeerDisconnected += OnPeerDisconnected;
-        transport.OnNetworkReceive += OnNetworkReceive;
-        transport.OnNetworkError += OnNetworkError;
-        transport.OnNetworkLatencyUpdate += OnNetworkLatencyUpdate;
+        AttachTransport(transport);
 
         RegisterNestedTypes();
 
@@ -49,7 +54,32 @@ public abstract class NetworkManager
         Settings.OnSettingsUpdated += OnSettingsUpdated;
 
         Subscribe();
+    }
 
+    protected void AttachTransport(ITransport transportToAttach)
+    {
+        transportToAttach.OnConnectionRequest += OnConnectionRequest;
+        transportToAttach.OnPeerConnected += OnPeerConnected;
+        transportToAttach.OnPeerDisconnected += OnPeerDisconnected;
+        transportToAttach.OnNetworkReceive += OnNetworkReceive;
+        transportToAttach.OnNetworkError += OnNetworkError;
+        transportToAttach.OnNetworkLatencyUpdate += OnNetworkLatencyUpdate;
+
+        if (transportToAttach is LiteNetLibTransport liteNetLibTransport)
+            liteNetLibTransport.OnNetworkReceiveUnconnected += OnNetworkReceiveUnconnected;
+    }
+
+    protected void DetachTransport(ITransport transportToAttach)
+    {
+        transportToAttach.OnConnectionRequest -= OnConnectionRequest;
+        transportToAttach.OnPeerConnected -= OnPeerConnected;
+        transportToAttach.OnPeerDisconnected -= OnPeerDisconnected;
+        transportToAttach.OnNetworkReceive -= OnNetworkReceive;
+        transportToAttach.OnNetworkError -= OnNetworkError;
+        transportToAttach.OnNetworkLatencyUpdate -= OnNetworkLatencyUpdate;
+
+        if (transportToAttach is LiteNetLibTransport liteNetLibTransport)
+            liteNetLibTransport.OnNetworkReceiveUnconnected -= OnNetworkReceiveUnconnected;
     }
 
     private void RegisterNestedTypes()
@@ -77,9 +107,8 @@ public abstract class NetworkManager
         transport?.UpdateSettings(settings);
     }
 
-    public void PollEvents()
+    public virtual void PollEvents()
     {
-        //netManager.PollEvents();
         transport?.PollEvents();
     }
 
@@ -106,13 +135,7 @@ public abstract class NetworkManager
     public virtual void Stop()
     {
         transport.Stop(true);
-
-        transport.OnConnectionRequest -= OnConnectionRequest;
-        transport.OnPeerConnected -= OnPeerConnected;
-        transport.OnPeerDisconnected -= OnPeerDisconnected;
-        transport.OnNetworkReceive -= OnNetworkReceive;
-        transport.OnNetworkError -= OnNetworkError;
-        transport.OnNetworkLatencyUpdate -= OnNetworkLatencyUpdate;
+        DetachTransport(transport);
 
         Settings.OnSettingsUpdated -= OnSettingsUpdated;
 
@@ -141,6 +164,31 @@ public abstract class NetworkManager
     protected void SendNetSerializablePacket<T>(ITransportPeer peer, T packet, DeliveryMethod deliveryMethod) where T : INetSerializable, new()
     {
         peer?.Send(WriteNetSerializablePacket(packet), deliveryMethod);
+    }
+
+    protected void SendUnconnectedPacket<T>(T packet, IPEndPoint endPoint) where T : class, new()
+    {
+        if (transport is not LiteNetLibTransport liteNetLibTransport)
+            return;
+
+        liteNetLibTransport.SendUnconnectedMessage(WritePacket(packet), endPoint.Address.ToString(), endPoint.Port);
+    }
+
+    public void OnNetworkReceiveUnconnected(IPEndPoint endPoint, NetDataReader reader, UnconnectedMessageType messageType)
+    {
+        try
+        {
+            IsProcessingPacket = true;
+            netPacketProcessor.ReadAllPackets(reader, endPoint);
+        }
+        catch (ParseException e)
+        {
+            Multiplayer.LogWarning($"[{GetType()}] Failed to parse unconnected packet: {e.Message}");
+        }
+        finally
+        {
+            IsProcessingPacket = false;
+        }
     }
 
     //protected void SendUnconnectedPacket<T>(T packet, string ipAddress, int port) where T : class, new()

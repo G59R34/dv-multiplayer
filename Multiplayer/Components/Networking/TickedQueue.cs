@@ -50,14 +50,22 @@ public abstract class TickedQueue<T> : MonoBehaviour
     {
         if (snapshots.Count == 0 || UnloadWatcher.isUnloading)
             return;
+
+        // Apply only the newest snapshot for this tick. Bursts of packets should not
+        // teleport the train through every intermediate state in a single frame.
+        (_, T snapshot) = snapshots.Dequeue();
+        uint snapshotTick = tick;
         while (snapshots.Count > 0)
         {
-            (uint snapshotTick, T snapshot) = snapshots.Dequeue();
-            Process(snapshot, snapshotTick);
+            (uint newerTick, T newerSnapshot) = snapshots.Dequeue();
+            snapshot = newerSnapshot;
+            snapshotTick = newerTick;
         }
+
+        Process(snapshot, snapshotTick);
     }
 
-    public void Clear()
+    public virtual void Clear()
     {
         snapshots.Clear();
     }

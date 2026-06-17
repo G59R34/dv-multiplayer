@@ -1,14 +1,15 @@
-using System.Collections.Generic;
 using Multiplayer.Components.Networking.Player;
+using Multiplayer.Networking.Managers.Client;
 using UnityEngine;
 
 namespace Multiplayer.Components.Networking.UI;
 
 public class PlayerListGUI : MonoBehaviour
 {
-    private const float WINDOW_WIDTH = 250;
+    private const float WINDOW_WIDTH = 340;
     private const float WINDOW_HEIGHT = 0; // Height will be determined by the content
     private const float WINDOW_PADDING = 25;
+    private const float TELEPORT_BUTTON_WIDTH = 72;
 
     public enum PlayerListPosition
     {
@@ -46,7 +47,7 @@ public class PlayerListGUI : MonoBehaviour
 
         if (position == PlayerListPosition.TopCenter || (position == PlayerListPosition.TopLeft && Multiplayer.Settings.ShowStats))
         {
-            windowPos = new Rect((Screen.width - WINDOW_WIDTH)/2f, WINDOW_PADDING, WINDOW_WIDTH, WINDOW_HEIGHT);
+            windowPos = new Rect((Screen.width - WINDOW_WIDTH) / 2f, WINDOW_PADDING, WINDOW_WIDTH, WINDOW_HEIGHT);
         }
         else if (position == PlayerListPosition.TopRight)
         {
@@ -62,27 +63,23 @@ public class PlayerListGUI : MonoBehaviour
 
     private void DrawPlayerList(int windowId)
     {
-        foreach (string player in GetPlayerList())
-            GUILayout.Label(player);
-    }
-
-    // todo: cache this?
-    private IEnumerable<string> GetPlayerList()
-    {
         if (!NetworkLifecycle.Instance.IsClientRunning)
-            return new[] { "Not in game" };
-
-        IReadOnlyCollection<NetworkedPlayer> players = NetworkLifecycle.Instance.Client.ClientPlayerManager.Players;
-        string[] playerList = new string[players.Count + 1];
-        int i = 0;
-        foreach (NetworkedPlayer player in players)
         {
-            playerList[i] = $"{player.DisplayName} ({player.GetPing().ToString()}ms)";
-            i++;
+            GUILayout.Label("Not in game");
+            return;
         }
 
-        // The Player of the Client is not in the PlayerManager, so we need to add it separately
-        playerList[playerList.Length - 1] = $"{LocalPlayerUsername} ({NetworkLifecycle.Instance.Client.Ping}ms)";
-        return playerList;
+        ClientPlayerManager playerManager = NetworkLifecycle.Instance.Client.ClientPlayerManager;
+
+        foreach (NetworkedPlayer player in playerManager.Players)
+        {
+            GUILayout.BeginHorizontal();
+            GUILayout.Label($"{player.DisplayName} ({player.GetPing()}ms)", GUILayout.ExpandWidth(true));
+            if (GUILayout.Button(Locale.PLAYER_LIST__TELEPORT, GUILayout.Width(TELEPORT_BUTTON_WIDTH)))
+                PlayerTeleportHelper.TeleportLocalPlayerTo(player);
+            GUILayout.EndHorizontal();
+        }
+
+        GUILayout.Label($"{LocalPlayerUsername} ({NetworkLifecycle.Instance.Client.Ping}ms) {Locale.PLAYER_LIST__YOU}");
     }
 }

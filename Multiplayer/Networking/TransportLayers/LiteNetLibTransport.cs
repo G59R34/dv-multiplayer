@@ -19,9 +19,9 @@ public class LiteNetLibTransport : ITransport, INetEventListener
     public event Action<ITransportPeer, NetDataReader, byte, DeliveryMethod> OnNetworkReceive;
     public event Action<IPEndPoint, SocketError> OnNetworkError;
     public event Action<ITransportPeer, int> OnNetworkLatencyUpdate;
- 
-    private readonly Dictionary<NetPeer, LiteNetLibPeer> netPeerToPeer = [];
+    public event Action<IPEndPoint, NetDataReader, UnconnectedMessageType> OnNetworkReceiveUnconnected;
 
+    private readonly Dictionary<NetPeer, LiteNetLibPeer> netPeerToPeer = [];
     private readonly NetManager netManager;
 
     #region ITransport
@@ -68,12 +68,20 @@ public class LiteNetLibTransport : ITransport, INetEventListener
     public ITransportPeer Connect(string address, int port, NetDataWriter data)
     {
         var netPeer = netManager.Connect(address, port, data);
+        if (netPeer == null)
+            return null;
+
         var peer = new LiteNetLibPeer(netPeer);
 
         //Multiplayer.LogDebug(() => $"LiteNetLibTransport.Connect length: {data.Length}. packet: {BitConverter.ToString(data.Data)}");
 
         netPeerToPeer[netPeer] = peer;
         return peer;
+    }
+
+    public void SendUnconnectedMessage(NetDataWriter writer, string host, int port)
+    {
+        netManager.SendUnconnectedMessage(writer, host, port);
     }
 
     public void Send(ITransportPeer peer, NetDataWriter writer, DeliveryMethod deliveryMethod)
@@ -92,9 +100,11 @@ public class LiteNetLibTransport : ITransport, INetEventListener
 
     void INetEventListener.OnPeerConnected(NetPeer netPeer)
     {
-        var peer = new LiteNetLibPeer(netPeer);
-
-        netPeerToPeer[netPeer] = peer;
+        if (!netPeerToPeer.TryGetValue(netPeer, out var peer))
+        {
+            peer = new LiteNetLibPeer(netPeer);
+            netPeerToPeer[netPeer] = peer;
+        }
 
         OnPeerConnected?.Invoke(peer);
     }
@@ -130,7 +140,7 @@ public class LiteNetLibTransport : ITransport, INetEventListener
 
     void INetEventListener.OnNetworkReceiveUnconnected(IPEndPoint remoteEndPoint, NetPacketReader reader, UnconnectedMessageType messageType)
     {
-        Multiplayer.LogDebug(() => $"LiteNetLibTransport.INetEventListener.OnNetworkReceiveUnconnected({remoteEndPoint}, {messageType})");
+        OnNetworkReceiveUnconnected?.Invoke(remoteEndPoint, reader, messageType);
     }
 
     void INetEventListener.OnNetworkLatencyUpdate(NetPeer netPeer, int latency)

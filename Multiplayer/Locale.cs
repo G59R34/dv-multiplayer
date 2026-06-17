@@ -45,6 +45,12 @@ public static class Locale
 
     public static string MAIN_MENU__UPDATE_ACTION => Get(MAIN_MENU__UPDATE_ACTION_KEY);
     public const string MAIN_MENU__UPDATE_ACTION_KEY = $"{PREFIX_MAIN_MENU}/update_action";
+
+    public static string MAIN_MENU__LIMITED_MODE_NOTICE => Get(MAIN_MENU__LIMITED_MODE_NOTICE_KEY);
+    public const string MAIN_MENU__LIMITED_MODE_NOTICE_KEY = $"{PREFIX_MAIN_MENU}/limited_mode_notice";
+
+    public static string MAIN_MENU__LIMITED_MODE_BROWSER_INFO => Get(MAIN_MENU__LIMITED_MODE_BROWSER_INFO_KEY);
+    public const string MAIN_MENU__LIMITED_MODE_BROWSER_INFO_KEY = $"{PREFIX_MAIN_MENU}/limited_mode_browser_info";
     #endregion
 
     #region Server Browser
@@ -58,6 +64,10 @@ public static class Locale
     public const string SERVER_BROWSER__REFRESH_KEY = $"{PREFIX_SERVER_BROWSER}/refresh";
     public static string SERVER_BROWSER__JOIN => Get(SERVER_BROWSER__JOIN_KEY);
     public const string SERVER_BROWSER__JOIN_KEY = $"{PREFIX_SERVER_BROWSER}/join_game";
+    public static string SERVER_BROWSER__TEST_JOIN => Get(SERVER_BROWSER__TEST_JOIN_KEY);
+    public const string SERVER_BROWSER__TEST_JOIN_KEY = $"{PREFIX_SERVER_BROWSER}/test_join";
+    public static string SERVER_BROWSER__TEST_JOIN_HINT => Get(SERVER_BROWSER__TEST_JOIN_HINT_KEY);
+    public const string SERVER_BROWSER__TEST_JOIN_HINT_KEY = $"{PREFIX_SERVER_BROWSER}/test_join_hint";
     public static string SERVER_BROWSER__IP => Get(SERVER_BROWSER__IP_KEY);
     private const string SERVER_BROWSER__IP_KEY = $"{PREFIX_SERVER_BROWSER}/ip";
     public static string SERVER_BROWSER__IP_INVALID => Get(SERVER_BROWSER__IP_INVALID_KEY);
@@ -152,6 +162,9 @@ public static class Locale
     public static string DISCONN_REASON__HOST_UNREACHABLE => Get(DISCONN_REASON__HOST_UNREACHABLE_KEY);
     public const string DISCONN_REASON__HOST_UNREACHABLE_KEY = $"{PREFIX_DISCONN_REASON}/unreachable";
 
+    public static string DISCONN_REASON__HOST_UNREACHABLE_LIMITED_HINT => Get(DISCONN_REASON__HOST_UNREACHABLE_LIMITED_HINT_KEY);
+    public const string DISCONN_REASON__HOST_UNREACHABLE_LIMITED_HINT_KEY = $"{PREFIX_DISCONN_REASON}/unreachable_limited_hint";
+
     public static string DISCONN_REASON__HOST_TIMED_OUT => Get(DISCONN_REASON__HOST_TIMED_OUT_KEY);
     public const string DISCONN_REASON__HOST_TIMED_OUT_KEY = $"{PREFIX_DISCONN_REASON}/timeout";
 
@@ -197,6 +210,12 @@ public static class Locale
     #region Player List
     public static string PLAYER_LIST__TITLE => Get(PLAYER_LIST__TITLE_KEY);
     private const string PLAYER_LIST__TITLE_KEY = $"{PREFIX_PLAYER_LIST}/title";
+
+    public static string PLAYER_LIST__TELEPORT => Get(PLAYER_LIST__TELEPORT_KEY);
+    private const string PLAYER_LIST__TELEPORT_KEY = $"{PREFIX_PLAYER_LIST}/teleport";
+
+    public static string PLAYER_LIST__YOU => Get(PLAYER_LIST__YOU_KEY);
+    private const string PLAYER_LIST__YOU_KEY = $"{PREFIX_PLAYER_LIST}/you";
     #endregion
 
     #region Loading Info

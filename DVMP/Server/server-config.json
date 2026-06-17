@@ -1,0 +1,21 @@
+{
+  "serverName": "DVMP Universal Server",
+  "serverId": "",
+  "password": "",
+  "gamePort": 7777,
+  "httpPort": 30800,
+  "maxPlayers": 8,
+  "gameVersion": "99.7",
+  "multiplayerVersion": "0.1.14.0",
+  "modsDirectory": "Mods",
+  "manifestPath": "manifest.json",
+  "serverDetails": "Universal DVMP server with automatic mod sync",
+  "autoLaunchGameHost": false,
+  "gameExecutablePath": "",
+  "saveGamePath": "",
+  "publicHttpUrl": "",
+  "advertiseToLobby": true,
+  "lobbyServerAddress": "https://dv.mineit.space",
+  "allowTestJoins": true,
+  "extraMods": []
+}

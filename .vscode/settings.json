@@ -1,0 +1,9 @@
+{
+  "dotnet.defaultSolution": "Multiplayer.sln",
+  "terminal.integrated.env.windows": {
+    "DOTNET_ROOT": "${workspaceFolder}/.dotnet-sdk8",
+    "DOTNET_MULTILEVEL_LOOKUP": "0",
+    "PATH": "${workspaceFolder};${env:PATH}"
+  },
+  "omnisharp.dotnetPath": "${workspaceFolder}/.dotnet-sdk8/dotnet.exe"
+}

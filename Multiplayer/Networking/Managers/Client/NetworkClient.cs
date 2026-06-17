@@ -88,21 +88,29 @@ public class NetworkClient : NetworkManager
     // Allow mods to add to the wait Queue
     private readonly List<string> readyBlocks = [];
 
-    public NetworkClient(Settings settings, bool singlePlayer) : base(settings)
+    public NetworkClient(Settings settings, bool singlePlayer, bool useSteamRelay) : base(settings, useSteamRelay ? NetworkTransportMode.SteamRelay : NetworkTransportMode.LiteNetLib)
     {
-        Log($"Client created for {(singlePlayer ? "single player" : "multiplayer")} game");
+        Log($"Client created for {(singlePlayer ? "single player" : "multiplayer")} game using {TransportMode}");
         isSinglePlayer = singlePlayer;
         ClientPlayerManager = new ClientPlayerManager();
 
-        WorldStreamingInit.LoadingFinished += () =>
-        {
-            NetworkedPlayer.CaptureItemAnchorOffset();
-        };
+        WorldStreamingInit.LoadingFinished += OnWorldLoadingFinished;
 
         Username = Multiplayer.Settings.GetUserName();
     }
 
-    public void Start(string address, int port, string password, bool isSinglePlayer, Action<DisconnectReason, string> onDisconnect)
+    private void OnWorldLoadingFinished()
+    {
+        NetworkedPlayer.CaptureItemAnchorOffset();
+
+        if (!NetworkLifecycle.Instance.IsHost() || LoadingState >= PlayerLoadingState.ReadyForWorldState)
+            return;
+
+        Log("World loaded; host confirming ready for world state");
+        SendLoadStateUpdate(PlayerLoadingState.ReadyForWorldState);
+    }
+
+    public bool Start(string address, int port, string password, bool isSinglePlayer, Action<DisconnectReason, string> onDisconnect)
     {
         LogDebug(() => $"NetworkClient Constructor");
 
@@ -116,21 +124,33 @@ public class NetworkClient : NetworkManager
             Guid = Multiplayer.Settings.GetGuid().ToByteArray(),
             Password = password,
             BuildVersion = MainMenuControllerPatch.MenuProvider.BuildVersionString,
-            Mods = ModCompatibilityManager.Instance.GetLocalMods()
+            Mods = ModCompatibilityManager.Instance.GetLocalMods(),
+            TestJoin = Multiplayer.Settings.TestJoinMode
         };
 
         Log("Sending Login Packet");
         netPacketProcessor.Write(cachedWriter, serverboundClientLoginPacket);
         selfPeer = Connect(address, port, cachedWriter);
 
+        if (selfPeer == null)
+        {
+            LogError($"Failed to initiate connection to {address}:{port}");
+            onDisconnect?.Invoke(DisconnectReason.ConnectionFailed, null);
+            Stop();
+            return false;
+        }
+
         isAlsoHost = NetworkLifecycle.Instance.IsServerRunning;
         originalSession = UserManager.Instance.CurrentUser.CurrentSession;
 
         LogDebug(() => $"NetworkClient.Start() isAlsoHost: {isAlsoHost}, Original session is Null: {originalSession == null}");
+        return true;
     }
 
     public override void Stop()
     {
+        WorldStreamingInit.LoadingFinished -= OnWorldLoadingFinished;
+
         Log("Stopping client");
         if (!isAlsoHost && originalSession != null)
         {
@@ -402,28 +422,36 @@ public class NetworkClient : NetworkManager
 
     public override void OnPeerDisconnected(ITransportPeer peer, DisconnectReason disconnectReason)
     {
+        Log($"Disconnected: {disconnectReason} (peer {peer?.Id})");
 
-        LogDebug(() => $"OnPeerDisconnected({peer.Id}, {disconnectReason}) disconnect message: {disconnectMessage}");
+        bool inGame = WorldStreamingInit.isLoaded;
+        bool menuConnectAttempt = onDisconnect != null && !inGame && !NetworkLifecycle.Instance.IsServerRunning;
 
         NetworkLifecycle.Instance.Stop();
 
         TrainStress.globalIgnoreStressCalculation = false;
 
-        if (MainMenuThingsAndStuff.Instance != null)
+        if (inGame)
         {
-            //MainMenuThingsAndStuff.Instance.SwitchToDefaultMenu();
-            LogDebug(() => $"OnPeerDisconnected() queuing GoBackToMainMenu via NetworkLifecycle");
-            NetworkLifecycle.Instance.TriggerMainMenuEventLater();
+            if (MainMenuThingsAndStuff.Instance != null)
+            {
+                LogDebug(() => $"OnPeerDisconnected() queuing GoBackToMainMenu via NetworkLifecycle");
+                NetworkLifecycle.Instance.TriggerMainMenuEventLater();
+            }
+            else
+            {
+                LogDebug(() => $"OnPeerDisconnected() {nameof(MainMenuThingsAndStuff.Instance)} is null, calling GoBackToMainMenu directly");
+                MainMenu.GoBackToMainMenu();
+                NetworkLifecycle.Instance.TriggerMainMenuEventLater();
+            }
         }
-        else
+        else if (menuConnectAttempt)
         {
-            LogDebug(() => $"OnPeerDisconnected() {nameof(MainMenuThingsAndStuff.Instance)} is null, calling GoBackToMainMenu directly");
-            MainMenu.GoBackToMainMenu();
-            NetworkLifecycle.Instance.TriggerMainMenuEventLater();
+            LogDebug(() => "OnPeerDisconnected() menu connection attempt failed; staying on server browser");
         }
 
         LogDebug(() => $"OnPeerDisconnected() calling onDisconnect({disconnectReason}, {disconnectMessage})");
-        onDisconnect(disconnectReason, disconnectMessage);
+        onDisconnect?.Invoke(disconnectReason, disconnectMessage);
     }
 
     public override void OnNetworkLatencyUpdate(ITransportPeer peer, int latency)
@@ -459,8 +487,7 @@ public class NetworkClient : NetworkManager
 
             if (NetworkLifecycle.Instance.IsHost())
             {
-                // Host can skip straight to world state sync as they already have the world loaded
-                SendLoadStateUpdate(PlayerLoadingState.ReadyForWorldState);
+                // Host reports ready after the world finishes loading (see OnWorldLoadingFinished)
                 return;
             }
 
@@ -636,6 +663,8 @@ public class NetworkClient : NetworkManager
     private void OnClientboundRemoveLoadingScreen(ClientboundRemoveLoadingScreenPacket packet)
     {
         Log("World sync finished, removing loading screen");
+
+        LoadingState = PlayerLoadingState.Complete;
 
         DisplayLoadingInfo displayLoadingInfo = Object.FindObjectOfType<DisplayLoadingInfo>();
         if (displayLoadingInfo == null)
@@ -1415,12 +1444,12 @@ public class NetworkClient : NetworkManager
 
     private void SendPacketToServer<T>(T packet, DeliveryMethod deliveryMethod) where T : class, new()
     {
-        SendPacket(serverPeer, packet, deliveryMethod);
+        SendPacket(serverPeer ?? selfPeer, packet, deliveryMethod);
     }
 
     private void SendNetSerializablePacketToServer<T>(T packet, DeliveryMethod deliveryMethod) where T : INetSerializable, new()
     {
-        SendNetSerializablePacket(serverPeer, packet, deliveryMethod);
+        SendNetSerializablePacket(serverPeer ?? selfPeer, packet, deliveryMethod);
     }
 
 

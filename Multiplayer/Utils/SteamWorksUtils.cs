@@ -22,6 +22,66 @@ public static class SteamworksUtils
     public const string LOBBY_HAS_PASSWORD = "HasPassword";
 
     private static bool hasJoinedCL;
+    private static bool? hasFullMultiplayerAccess;
+
+    /// <summary>
+    /// Clears a cached Steam access result so ownership can be re-evaluated once Steam is ready.
+    /// </summary>
+    public static void ResetAccessCache()
+    {
+        hasFullMultiplayerAccess = null;
+    }
+
+    /// <summary>
+    /// Whether the user has a licensed Steam copy of Derail Valley with full multiplayer features.
+    /// </summary>
+    public static bool HasFullMultiplayerAccess()
+    {
+        if (hasFullMultiplayerAccess.HasValue)
+            return hasFullMultiplayerAccess.Value;
+
+        if (!TryEvaluateFullMultiplayerAccess(out bool hasAccess, out bool isDefinitive))
+            return false;
+
+        if (!isDefinitive)
+            return false;
+
+        hasFullMultiplayerAccess = hasAccess;
+        if (!hasAccess && Multiplayer.ModEntry != null)
+            Multiplayer.Log("Steam game ownership not detected — limited multiplayer mode enabled (direct IP hosting and manual username only).");
+
+        return hasAccess;
+    }
+
+    public static bool IsLimitedMode => !HasFullMultiplayerAccess();
+
+    private static bool TryEvaluateFullMultiplayerAccess(out bool hasAccess, out bool isDefinitive)
+    {
+        hasAccess = false;
+        isDefinitive = false;
+
+        try
+        {
+            if (!DVSteamworks.Success)
+                return true;
+
+            if (!SteamClient.IsValid || !SteamClient.SteamId.IsValid)
+                return true;
+
+            hasAccess = SteamApps.IsSubscribed;
+            isDefinitive = true;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            if (Multiplayer.ModEntry != null)
+                Multiplayer.LogWarning($"Failed to evaluate Steam multiplayer access.\r\n{ex.Message}");
+
+            hasAccess = false;
+            isDefinitive = true;
+            return true;
+        }
+    }
 
     public static bool GetSteamUser(out string username, out ulong steamId)
     {

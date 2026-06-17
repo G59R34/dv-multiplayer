@@ -1,0 +1,11 @@
+{
+  "Id": "DVMP",
+  "Version": "1.0.0",
+  "DisplayName": "DVMP Universal",
+  "Author": "DVMP",
+  "EntryMethod": "DVMP.DVMPMod.Load",
+  "ManagerVersion": "0.27.3",
+  "LoadAfter": ["Multiplayer"],
+  "HomePage": "",
+  "Repository": ""
+}
