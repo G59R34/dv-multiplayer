@@ -61,6 +61,12 @@ public class PlayerListGUI : MonoBehaviour
         GUILayout.Window(157031520, windowPos, DrawPlayerList, Locale.PLAYER_LIST__TITLE);
     }
 
+    private static string TeleportLabel =>
+        Locale.PLAYER_LIST__TELEPORT == Locale.MISSING_TRANSLATION ? "Teleport" : Locale.PLAYER_LIST__TELEPORT;
+
+    private static string YouLabel =>
+        Locale.PLAYER_LIST__YOU == Locale.MISSING_TRANSLATION ? "(you)" : Locale.PLAYER_LIST__YOU;
+
     private void DrawPlayerList(int windowId)
     {
         if (!NetworkLifecycle.Instance.IsClientRunning)
@@ -75,11 +81,11 @@ public class PlayerListGUI : MonoBehaviour
         {
             GUILayout.BeginHorizontal();
             GUILayout.Label($"{player.DisplayName} ({player.GetPing()}ms)", GUILayout.ExpandWidth(true));
-            if (GUILayout.Button(Locale.PLAYER_LIST__TELEPORT, GUILayout.Width(TELEPORT_BUTTON_WIDTH)))
+            if (GUILayout.Button(TeleportLabel, GUILayout.Width(TELEPORT_BUTTON_WIDTH)))
                 PlayerTeleportHelper.TeleportLocalPlayerTo(player);
             GUILayout.EndHorizontal();
         }
 
-        GUILayout.Label($"{LocalPlayerUsername} ({NetworkLifecycle.Instance.Client.Ping}ms) {Locale.PLAYER_LIST__YOU}");
+        GUILayout.Label($"{LocalPlayerUsername} ({NetworkLifecycle.Instance.Client.Ping}ms) {YouLabel}");
     }
 }
